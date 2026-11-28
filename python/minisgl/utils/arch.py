@@ -21,9 +21,21 @@ def is_arch_supported(major: int, minor: int = 0) -> bool:
     return arch >= (major, minor)
 
 
+def _is_arch_major(major: int) -> bool:
+    arch = _get_torch_cuda_version()
+    return arch is not None and arch[0] == major
+
+
 def is_sm90_supported() -> bool:
+    """SM 9.0 or newer (e.g. Hopper and all Blackwell variants)."""
     return is_arch_supported(9, 0)
 
 
 def is_sm100_supported() -> bool:
-    return is_arch_supported(10, 0)
+    """SM 10.x only (datacenter Blackwell, e.g. B200/GB200/B300)."""
+    return _is_arch_major(10)
+
+
+def is_sm120_supported() -> bool:
+    """SM 12.x only (consumer and workstation Blackwell, e.g. RTX 50xx, RTX PRO)."""
+    return _is_arch_major(12)
