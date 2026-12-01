@@ -17,6 +17,7 @@ class RotaryEmbedding(StateLessOP):
         max_position_embeddings: int,
         base: float,
         post_process: None | Callable[[torch.Tensor], torch.Tensor] = None,
+        attention_factor: float = 1.0,
     ) -> None:
         super().__init__()
         self.head_size = head_size
@@ -30,6 +31,8 @@ class RotaryEmbedding(StateLessOP):
         sin = freqs.sin()
         # buffer, so don't load/save
         self._cos_sin_cache = torch.cat((cos, sin), dim=-1)
+        if attention_factor != 1.0:
+            self._cos_sin_cache.mul_(attention_factor)
         assert self.head_size in [64, 128, 256, 512]
 
         from flashinfer import apply_rope_with_cos_sin_cache_inplace
@@ -92,6 +95,15 @@ def _get_rope(
 
         case "yarn":
             factor: float = rope_scaling["factor"]
+            attention_factor = rope_scaling.get("attention_factor")
+            if attention_factor is None:
+                log_scale = 0.1 * math.log(max(factor, 1.0))
+                mscale = rope_scaling.get("mscale")
+                mscale_all_dim = rope_scaling.get("mscale_all_dim")
+                if mscale and mscale_all_dim:
+                    attention_factor = (1 + mscale * log_scale) / (1 + mscale_all_dim * log_scale)
+                else:
+                    attention_factor = 1 + log_scale
             beta_fast: float = rope_scaling.get("beta_fast", 32.0)
             beta_slow: float = rope_scaling.get("beta_slow", 1.0)
             orig_max_pos: int = rope_scaling["original_max_position_embeddings"]
@@ -109,7 +121,9 @@ def _get_rope(
                 )
                 return (inv_freq / factor) * ramp + inv_freq * (1 - ramp)
 
-            return RotaryEmbedding(head_dim, rotary_dim, max_position, base, post_process)
+            return RotaryEmbedding(
+                head_dim, rotary_dim, max_position, base, post_process, attention_factor
+            )
 
     raise ValueError(f"Unsupported {rope_scaling = }")
 
