@@ -70,6 +70,7 @@ class Scheduler(SchedulerIOMixin):
         self.eos_token_id = self.tokenizer.eos_token_id
         self.token_pool = self.table_manager.token_pool
         self.prefill_budget = config.max_extend_tokens
+        self._prefer_decode = False
         # self.config = config
 
         # Initialize the I/O mixin
@@ -217,12 +218,18 @@ class Scheduler(SchedulerIOMixin):
         )
 
     def _schedule_next_batch(self) -> ForwardInput | None:
-        # TODO: support other policies: e.g. DECODE first
-        batch = (
-            self.prefill_manager.schedule_next_batch(self.prefill_budget)
-            or self.decode_manager.schedule_next_batch()
-        )
-        return self._prepare_batch(batch) if batch else None
+        # Give decode a turn after prefill, without idling when only one side can run.
+        if self._prefer_decode and self.decode_manager.runnable:
+            batch = self.decode_manager.schedule_next_batch()
+        else:
+            batch = (
+                self.prefill_manager.schedule_next_batch(self.prefill_budget)
+                or self.decode_manager.schedule_next_batch()
+            )
+        if batch is None:
+            return None
+        self._prefer_decode = batch.is_prefill
+        return self._prepare_batch(batch)
 
     def _forward(self, forward_input: ForwardInput) -> ForwardOutput:
         batch, sample_args, input_mapping, output_mapping = forward_input
