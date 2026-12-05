@@ -65,7 +65,7 @@ class Scheduler(SchedulerIOMixin):
         )
 
         # some alias for easy access
-        # Finished requests still referenced by the next, in-flight batch.
+        # Finished or aborted requests still referenced by the next, in-flight batch.
         self.finished_reqs: Set[Req] = set()
         self.tokenizer = load_tokenizer(config.model_path)
         self.eos_token_id = self.tokenizer.eos_token_id
@@ -94,7 +94,7 @@ class Scheduler(SchedulerIOMixin):
             or self.decode_manager.runnable
         )
         for msg in self.receive_msg(blocking=blocking):
-            self._process_one_msg(msg)
+            self._process_one_msg(msg, last_data)
 
         forward_input = self._schedule_next_batch()
         ongoing_data = None
@@ -150,6 +150,8 @@ class Scheduler(SchedulerIOMixin):
         with self.cache_manager.lazy_free_region():
             for i, req in enumerate(batch.reqs):
                 if req in self.finished_reqs:
+                    # Finished in the previous batch, or aborted while this one was in flight: the
+                    # token sampled for it here is dropped (a chunk samples none).
                     # The speculative step and its token_pool write have completed.
                     # Retire in batch order to keep allocation order consistent across TP ranks.
                     self._free_req_resources(req)
@@ -177,10 +179,11 @@ class Scheduler(SchedulerIOMixin):
         self.finished_reqs = new_finished_reqs
         self.send_result(reply)
 
-    def _process_one_msg(self, msg: BaseBackendMsg) -> None:
+    def _process_one_msg(self, msg: BaseBackendMsg, inflight: ForwardData | None = None) -> None:
+        """`inflight`: with overlap scheduling, the batch launched last, not processed yet."""
         if isinstance(msg, BatchBackendMsg):
             for msg in msg.data:
-                self._process_one_msg(msg)
+                self._process_one_msg(msg, inflight)
         elif isinstance(msg, ExitMsg):
             raise KeyboardInterrupt
         elif isinstance(msg, UserMsg):
@@ -202,7 +205,15 @@ class Scheduler(SchedulerIOMixin):
             logger.debug_rank0("Aborting request %d", msg.uid)
             req_to_free = self.prefill_manager.abort_req(msg.uid)
             req_to_free = req_to_free or self.decode_manager.abort_req(msg.uid)
-            if req_to_free is not None:
+            if req_to_free is None:
+                # not admitted yet, or no longer running: it finished, or the batch in flight
+                # is its last one and it is freed when that batch is processed
+                return
+            if inflight is not None and req_to_free in inflight[0].batch.reqs:
+                # the batch in flight still uses its table slot and KV pages, and may finish it
+                # (EOS): free it when that batch is processed, like a finished request
+                self.finished_reqs.add(req_to_free)
+            else:
                 self._free_req_resources(req_to_free)
         else:
             logger.error(f"Unknown message type: {type(msg)}")
