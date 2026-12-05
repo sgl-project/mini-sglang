@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING, List, Tuple
 
 import torch
 from minisgl.core import Batch, Req
-from minisgl.utils import init_logger
+from minisgl.utils import div_ceil, init_logger
 
 from .utils import PendingReq
 
@@ -36,6 +36,14 @@ class PrefillAdder:
     cache_manager: CacheManager
     table_manager: TableManager
 
+    def _kv_charge(self, req: PendingReq, cached_len: int) -> int:
+        """KV tokens to set aside for a request being admitted: the rest of its prompt and its
+        whole output, as the pages it will hold at its end. Counted in tokens, requests admitted
+        together could need more pages than are left (each one's last page is partly empty)."""
+        page_size = self.cache_manager.page_size
+        kv_len = req.input_len + req.output_len - 1  # the last token's KV is never written
+        return (div_ceil(kv_len, page_size) - div_ceil(cached_len, page_size)) * page_size
+
     def _try_allocate_one(self, req: PendingReq) -> Tuple[BaseCacheHandle, int] | None:
         if self.table_manager.available_size == 0:
             return None
@@ -44,8 +52,7 @@ class PrefillAdder:
         handle = self.cache_manager.match_req(req).cuda_handle
         cached_len = handle.cached_len
         # TODO: better estimate policy
-        extend_len = req.input_len - cached_len
-        estimated_len = extend_len + req.output_len
+        estimated_len = self._kv_charge(req, cached_len)
 
         if estimated_len + self.reserved_size > self.cache_manager.available_size:
             return None
@@ -74,7 +81,7 @@ class PrefillAdder:
         is_chunked = chunk_size < remain_len
         CLS = ChunkedReq if is_chunked else Req
         self.token_budget -= chunk_size
-        self.reserved_size += remain_len + pending_req.output_len
+        self.reserved_size += self._kv_charge(pending_req, cached_len)
         # NOTE: update the tokens ids only; new pages will be allocated in the scheduler
         _slice = slice(cached_len, cached_len + chunk_size)
         device_ids = self.table_manager.token_pool[table_idx, _slice]
