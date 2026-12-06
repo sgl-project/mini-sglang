@@ -142,6 +142,30 @@ You can also use `/reset` to clear the chat history.
 
 See [bench.py](./benchmark/offline/bench.py) for more details. Set `MINISGL_DISABLE_OVERLAP_SCHEDULING=1` for ablation study on overlap scheduling.
 
+Run the synthetic benchmark with its original defaults, or customize the workload:
+
+```bash
+python benchmark/offline/bench.py
+python benchmark/offline/bench.py --model Qwen/Qwen3-0.6B --num-seqs 64 \
+    --min-input-len 128 --max-input-len 512 \
+    --min-output-len 128 --max-output-len 256 --seed 42 \
+    --output-json benchmark-result.json
+python benchmark/offline/bench.py --help
+```
+
+Length bounds are inclusive and must be positive. Maximum input plus output length must
+not exceed `--max-seq-len` (default: 4096); choose a value supported by your model.
+Synthetic token IDs range from 0 to 10000, so the model must support that range.
+`--seed` controls the synthetic prompts and output budgets, not GPU sampling.
+
+The benchmark measures one synchronous `LLM.generate` call after the existing single-request
+warmup. Timing includes CPU request handling and detokenization, and excludes model loading,
+workload construction, warmup, and JSON writing. Throughput uses the length of the returned
+`token_ids`, rather than the requested output budget. The optional JSON file records the
+workload and engine settings, input tokens, requested and returned output tokens, elapsed
+seconds, and output tokens per second. Its parent directory must exist; an existing file
+is overwritten. No JSON file is written unless `--output-json` is specified.
+
 Test Configuration:
 
 - Hardware: 1xH200 GPU.
