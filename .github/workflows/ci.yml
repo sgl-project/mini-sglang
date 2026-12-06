@@ -1,0 +1,32 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  cpu-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - name: Install with CPU-only torch
+        run: |
+          uv venv
+          uv pip install "torch<2.10.0" --index-url https://download.pytorch.org/whl/cpu
+          uv pip install -e . --no-deps
+          uv pip install "transformers>=4.56.0,<=4.57.3" msgpack pyzmq modelscope accelerate pytest pytest-cov
+      # tests/kernel needs a GPU, so it is left out here.
+      - name: Run CPU tests
+        run: uv run --no-sync python -m pytest tests --ignore=tests/kernel
