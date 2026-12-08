@@ -44,7 +44,8 @@ class RawResult:
     input_len: int | None
     output_len: int
     message: str
-    tics: List[float]
+    tics: List[float]  # sample start followed by nonempty content arrivals
+    finished_at: float  # end of the SSE stream, including terminal events
 
 
 @dataclass
@@ -159,14 +160,14 @@ def make_console(num_requests: int, sum_output_length: int, use_pbar: bool = Tru
     )
     prefill_pbar = tqdm(
         total=prefill_tokens,
-        desc="Prefill token",
+        desc="First content",
         position=2,
         bar_format=BAR_FORMAT_0,
         disable=disabled,
     )
     decode_pbar = tqdm(
         total=decode_tokens,
-        desc="Decode token ",
+        desc="More content",
         position=3,
         bar_format=BAR_FORMAT_1,
         disable=disabled,
@@ -234,17 +235,24 @@ async def benchmark_one(
             extra_body=kwargs,
         )
         tics = [time.perf_counter()]
-        async for _ in response:
+        async for chunk in response:
+            if not chunk.choices or not chunk.choices[0].delta.content:
+                continue
             tics.append(time.perf_counter())
             if len(tics) == 2:
                 pbar.update_prefill()
             elif len(tics) <= output_length + 1:
                 pbar.update_decode()
+        finished_at = time.perf_counter()
+        if len(tics) == 1:
+            # A valid empty response has left the queue without delivering content.
+            pbar.queue_counter.dec()
         return RawResult(
             input_len=input_length,
             output_len=output_length,
             message=prompt,
             tics=tics,
+            finished_at=finished_at,
         )
 
 
@@ -329,10 +337,11 @@ def process_benchmark_results(
         for i in range(len(tics) - 1):
             diff = tics[i + 1] - tics[i]
             deltas.append(diff)
-        first_times.append(deltas[0])
-        accum_times.extend(deltas[1:])
+        if deltas:
+            first_times.append(deltas[0])
+            accum_times.extend(deltas[1:])
 
-    e2e_times = [tics[-1] - tics[0] for tics in results]
+    e2e_times = [r.finished_at - r.tics[0] for r in raw_data]
     first_times.sort()
     accum_times.sort()
     e2e_times.sort()
@@ -355,36 +364,32 @@ def process_benchmark_results(
         else:
             return f"{x:>6.4f}"
 
-    avg_ttft, p50_ttft, p90_ttft, p99_ttft, max_ttft = _print_stats(first_times, 1000)
-    avg_tpot, p50_tpot, p90_tpot, p99_tpot, max_tpot = _print_stats(accum_times, 1000)
-    avg_e2e, p50_e2e, p90_e2e, p99_e2e, max_e2e = _print_stats(e2e_times)
+    def _log_latency(label: str, times: List[float], unit: str, scale: float = 1.0) -> None:
+        if not times:
+            logger.info(f"{label}: n/a")
+            return
+        avg, p50, p90, p99, maximum = _print_stats(times, scale)
+        logger.info(
+            f"{label}: {_fmt(avg)} {unit} (p50: {_fmt(p50)} {unit}, "
+            f"p90: {_fmt(p90)} {unit}, p99: {_fmt(p99)} {unit}, max: {_fmt(maximum)} {unit})"
+        )
 
-    min_time = min(min(r) for r in results)
-    max_time = max(max(r) for r in results)
-    dur = max_time - min_time
-    assert dur > 0, "Duration must be positive"
+    _log_latency("Time to first content", first_times, "ms", 1000)
+    _log_latency("Inter-content-chunk latency", accum_times, "ms", 1000)
+    _log_latency("E2E", e2e_times, "s")
 
-    num_tokens = sum(len(tic) for tic in results)
-    num_requests = len(results)
+    num_chunks = sum(len(tics) - 1 for tics in results)
+    num_requests = len(raw_data)
+    logger.info(f"Num requests: #{num_requests}, Num content chunks: #{num_chunks}")
+    if raw_data:
+        dur = max(r.finished_at for r in raw_data) - min(r.tics[0] for r in raw_data)
+        if dur > 0:
+            logger.info(f"Duration: {_fmt(dur)} s")
+            logger.info(
+                f"Throughput: {_fmt(num_chunks / dur)} content chunks/s, "
+                f"{_fmt(num_requests / dur)} req/s"
+            )
 
-    logger.info(f"Num requests: #{num_requests}, Num tokens: #{num_tokens}")
-    logger.info(
-        f"TTFT: {_fmt(avg_ttft)} ms (p50: {_fmt(p50_ttft)} ms, p90: {_fmt(p90_ttft)} ms,"
-        f" p99: {_fmt(p99_ttft)} ms, max: {_fmt(max_ttft)} ms)"
-    )
-    logger.info(
-        f"TPOT: {_fmt(avg_tpot)} ms (p50: {_fmt(p50_tpot)} ms, p90: {_fmt(p90_tpot)} ms,"
-        f" p99: {_fmt(p99_tpot)} ms, max: {_fmt(max_tpot)} ms)"
-    )
-    logger.info(
-        f"E2E:  {_fmt(avg_e2e) }  s (p50: {_fmt(p50_e2e) }  s, p90: {_fmt(p90_e2e) }  s,"
-        f" p99: {_fmt(p99_e2e) }  s, max: {_fmt(max_e2e) }  s)"
-    )
-    logger.info(f"Duration: {_fmt(dur)} s")
-    logger.info(f"Throughput: {_fmt(num_tokens / dur)} token/s, {_fmt(num_requests / dur)} req/s")
-
-    # normalize the time to start from zero
-    results = [[r - min_time for r in tics] for tics in results]
     if isinstance(tokenizer, Unset):
         return None
 
