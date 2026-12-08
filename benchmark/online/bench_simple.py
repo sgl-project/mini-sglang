@@ -47,7 +47,7 @@ async def main():
                 gen_task = asyncio.create_task(generate_task(max(TEST_BS)))
                 test_msg = generate_prompt(tokenizer, 100)
                 test_result = await benchmark_one(client, test_msg, 2, MODEL, pbar=False)
-                if len(test_result.tics) <= 2:
+                if len(test_result.tics) <= 1:
                     logger.info("Server connection test failed")
                     return
                 logger.info("Server connection successful")
