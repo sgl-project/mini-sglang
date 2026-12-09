@@ -140,14 +140,13 @@ class FrontendManager:
 
             pending = self.ack_map[uid]
             self.ack_map[uid] = []
-            ack = None
             for ack in pending:
+                if ack.finished:
+                    self.ack_map.pop(uid, None)
+                    self.event_map.pop(uid, None)
+                    yield ack
+                    return
                 yield ack
-            if ack and ack.finished:
-                break
-
-        del self.ack_map[uid]
-        del self.event_map[uid]
 
     async def stream_generate(self, uid: int):
         async for ack in self.wait_for_ack(uid):
