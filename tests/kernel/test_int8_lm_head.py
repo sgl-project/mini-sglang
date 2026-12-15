@@ -2,9 +2,9 @@ import pytest
 import torch
 import torch.nn.functional as F
 import triton
-
 from minisgl.kernel.triton.int8_lm_head import (
     _int8_lm_head_kernel,
+    _select_tile,
     int8_lm_head,
     quantize_weight,
 )
@@ -35,6 +35,14 @@ def _run_with_tile(x, int8_weight, scale, block_m, num_warps):
         num_stages=3,
     )
     return out
+
+
+@pytest.mark.parametrize(
+    ("m", "expected"),
+    [(1, (16, 4)), (16, (16, 4)), (17, (32, 8)), (32, (32, 8)), (33, (32, 8)), (96, (32, 8))],
+)
+def test_int8_lm_head_tile_selection(m, expected):
+    assert _select_tile(m) == expected
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")

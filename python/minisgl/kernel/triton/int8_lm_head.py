@@ -62,15 +62,13 @@ def _select_tile(m: int) -> Tuple[int, int]:
 
     The kernel keeps bf16 tensor-core math and only halves the weight bytes, so
     its speed is decided by how many times the vocabulary matrix is read:
-    ``ceil(m / BLOCK_M)`` passes. Decode batches up to 64 rows fit in one pass;
-    past that the accumulator gets too large and a second pass is cheaper than
-    the register pressure.
+    ``ceil(m / BLOCK_M)`` passes. Decode batches up to 32 rows use one pass.
+    Larger batches retain the 32-row tile: Triton lowers the 64-row dot
+    differently on Hopper, which breaks tile-invariant results.
     """
     if m <= 16:
         return 16, 4
-    if m <= 32:
-        return 32, 8
-    return 64, 8
+    return 32, 8
 
 
 def int8_lm_head(
