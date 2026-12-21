@@ -41,6 +41,19 @@ def test_append_host_preserves_dtype(dtype: torch.dtype) -> None:
     assert req.input_ids.dtype == dtype
 
 
+def test_append_host_matches_cat_dtype_promotion() -> None:
+    req = _make_req(dtype=torch.int32)
+    req.complete_one()
+    req.append_host(torch.tensor([42], dtype=torch.int64))
+    assert req.input_ids.dtype == torch.int64
+    assert req._host_buf is None
+
+    req.complete_one()
+    req.append_host(torch.tensor([43], dtype=torch.int64))
+    assert req._host_buf is not None
+    assert req._host_buf.dtype == torch.int64
+
+
 def test_host_buffer_is_lazy_and_bounded() -> None:
     req = _make_req(prompt_len=4, output_len=8)
     assert req._host_buf is None
