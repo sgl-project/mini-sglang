@@ -69,6 +69,12 @@ class Req:
                 f"with max_device_len={self.max_device_len}"
             )
 
+        if next_token.dtype != self.input_ids.dtype or next_token.device != self.input_ids.device:
+            # Keep torch.cat's promotion semantics for unusual callers.
+            self.input_ids = torch.cat([self.input_ids, next_token])
+            self._host_buf = None
+            return
+
         if self._host_buf is None:
             self._host_buf = torch.empty(
                 self.max_device_len, dtype=self.input_ids.dtype, device=self.input_ids.device
