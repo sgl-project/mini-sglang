@@ -40,6 +40,8 @@ class Req:
         self.device_len = len(self.input_ids)
         self.max_device_len = len(self.input_ids) + self.output_len
         assert 0 <= self.cached_len < self.device_len <= self.max_device_len
+        # Allocated on the first decode step, not at admission time.
+        self._host_buf: torch.Tensor | None = None
 
     @property
     def remain_len(self) -> int:
@@ -54,7 +56,33 @@ class Req:
         self.device_len += 1
 
     def append_host(self, next_token: torch.Tensor) -> None:
-        self.input_ids = torch.cat([self.input_ids, next_token])
+        # `torch.cat` allocates a new tensor and copies the whole history on
+        # every token, which is O(n^2) over a request's lifetime. Keep a
+        # lazily allocated buffer and grow the visible slice instead.
+        # Previously written slots are never touched, so views held by the
+        # radix cache remain valid.
+        current_len = len(self.input_ids)
+        new_len = current_len + next_token.numel()
+        if new_len > self.max_device_len:
+            raise IndexError(
+                f"Cannot append {next_token.numel()} token(s) to a request "
+                f"with max_device_len={self.max_device_len}"
+            )
+
+        if next_token.dtype != self.input_ids.dtype or next_token.device != self.input_ids.device:
+            # Keep torch.cat's promotion semantics for unusual callers.
+            self.input_ids = torch.cat([self.input_ids, next_token])
+            self._host_buf = None
+            return
+
+        if self._host_buf is None:
+            self._host_buf = torch.empty(
+                self.max_device_len, dtype=self.input_ids.dtype, device=self.input_ids.device
+            )
+            self._host_buf[:current_len] = self.input_ids
+
+        self._host_buf[current_len:new_len] = next_token
+        self.input_ids = self._host_buf[:new_len]
 
     @property
     def can_decode(self) -> bool:
