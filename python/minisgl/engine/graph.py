@@ -88,6 +88,7 @@ class GraphRunner:
         max_seq_len: int,
         vocab_size: int,
         dummy_req: Req,
+        capture_greedy_sampling: bool = False,
     ) -> None:
         cuda_graph_bs = _determine_cuda_graph_bs(
             cuda_graph_bs=cuda_graph_bs,
@@ -100,10 +101,12 @@ class GraphRunner:
         self.dummy_req = dummy_req
         self.stream = stream
         self.device = device
+        self.capture_greedy_sampling = capture_greedy_sampling
         self._capture_graphs(max_seq_len, vocab_size, model)
 
     def _capture_graphs(self, max_seq_len: int, vocab_size: int, model: BaseLLMModel):
         self.graph_map: Dict[int, torch.cuda.CUDAGraph] = {}
+        self.greedy_graph_map: Dict[int, torch.cuda.CUDAGraph] = {}
         if self.max_graph_bs == 0:
             return logger.info_rank0("CUDA graph is disabled.")
 
@@ -118,6 +121,10 @@ class GraphRunner:
         logger.info_rank0(f"Free GPU memory before capturing CUDA graphs: {mem_GB(free_memory)}")
 
         self.buffer = GraphCaptureBuffer.init(self.max_graph_bs, vocab_size, self.device)
+        if self.capture_greedy_sampling:
+            self.greedy_tokens = torch.empty(
+                self.max_graph_bs, dtype=torch.int32, device=self.device
+            )
 
         pbar = tqdm(
             sorted(self.graph_bs_list, reverse=True),
@@ -139,8 +146,18 @@ class GraphRunner:
                 self.buffer.logits[:bs] = model.forward()
                 with torch.cuda.graph(graph, pool=pool, stream=self.stream):
                     self.buffer.logits[:bs] = model.forward()
-            if pool is None:
-                pool = graph.pool()  # reuse cuda graph handle to reduce memory
+                if pool is None:
+                    pool = graph.pool()  # reuse cuda graph handle to reduce memory
+                if self.capture_greedy_sampling:
+                    # Greedy only needs the winning token. Reduce the model's native logits
+                    # directly and skip the copy into the FP32 logits buffer.
+                    batch.greedy_sampling = True
+                    tokens = self.greedy_tokens[:bs]
+                    tokens.copy_(model.forward())
+                    greedy_graph = torch.cuda.CUDAGraph()
+                    with torch.cuda.graph(greedy_graph, pool=pool, stream=self.stream):
+                        tokens.copy_(model.forward())
+                    self.greedy_graph_map[bs] = greedy_graph
             self.graph_map[bs] = graph
 
         free_memory = get_free_memory(self.device)
@@ -149,13 +166,15 @@ class GraphRunner:
     def can_use_cuda_graph(self, batch: Batch) -> bool:
         return batch.is_decode and batch.size <= self.max_graph_bs
 
-    def replay(self, batch: Batch) -> torch.Tensor:
+    def replay(self, batch: Batch, *, greedy: bool = False) -> torch.Tensor:
         assert self.can_use_cuda_graph(batch)
+        assert not greedy or self.capture_greedy_sampling
         self.buffer.copy_from(batch)
-        g = self.graph_map[batch.padded_size]
+        graphs = self.greedy_graph_map if greedy else self.graph_map
         self.attn_backend.prepare_for_replay(batch)
-        g.replay()
-        return self.buffer.logits[: batch.size]
+        graphs[batch.padded_size].replay()
+        outputs = self.greedy_tokens if greedy else self.buffer.logits
+        return outputs[: batch.size]
 
     def pad_batch(self, batch: Batch) -> None:
         padded_size = (  # choose the first available batch size
@@ -167,5 +186,6 @@ class GraphRunner:
 
     # NOTE: This must be called before freeing NCCL resources to prevent program hang
     def destroy_cuda_graphs(self) -> None:
+        del self.greedy_graph_map
         del self.graph_map
         gc.collect()

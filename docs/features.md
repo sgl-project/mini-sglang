@@ -30,6 +30,8 @@ Our framework currently supports the following dense model architectures:
 
 Chunked Prefill, a technique introduced by [Sarathi-Serve](https://arxiv.org/abs/2403.02310), is enabled by default. This feature splits long prompts into smaller chunks during the prefill phase, significantly reducing peak memory usage and preventing Out-Of-Memory (OOM) errors in long-context serving. The chunk size can be configured using `--max-prefill-length n`. Note that setting `n` to a very small value (e.g., 128) is not recommended as it may significantly degrade performance.
 
+For mixed workloads, `--max-prefill-length-during-decode n` enables latency-oriented scheduling while decode requests are active. It caps prefill batches at `min(n, max_prefill_length)` and gives decode a turn after each prefill batch. Every other prefill turn can admit short prompts that fit the budget ahead of long prompts. The regular FIFO turns let long prompts continue to make progress. When the decode queue empties, prefill uses the regular budget. Smaller caps can increase latency for long prompts and reduce aggregate throughput.
+
 ## Page Size
 
 You can specify the page size of the system using the `--page-size` argument.
@@ -43,6 +45,8 @@ You can specify the backend using the `--attn` argument. If two values are provi
 ## CUDA Graph
 
 To minimize CPU launch overhead during decoding, Mini-SGLang supports capturing and replaying CUDA graphs. This feature is enabled by default. The maximum batch size for CUDA graph capture can be set with `--cuda-graph-max-bs n`. Setting `n` to `0` disables this feature.
+
+`--cuda-graph-greedy-sampling` captures a second decode graph per batch size for batches that use greedy sampling throughout. This graph returns token IDs directly. With tensor parallelism, each rank shares its best score and token ID for each request. Batches with stochastic sampling use the regular logits graph. The extra graph variants add startup capture work.
 
 ## Radix Cache
 

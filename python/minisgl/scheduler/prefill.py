@@ -123,6 +123,28 @@ class PrefillManager:
     def add_one_req(self, req: UserMsg) -> None:
         self.pending_list.append(PendingReq(req.uid, req.input_ids, req.sampling_params))
 
+    def schedule_short_batch(self, prefill_budget: int) -> Batch | None:
+        # An admitted chunked request already owns a table entry and expects enough KV space
+        # to finish. Preserve its reservation when admitting a short request ahead of it.
+        reserved = self.decode_manager.inflight_tokens
+        for pending in self.pending_list:
+            if pending.chunked_req is not None:
+                reserved += pending.input_len - pending.chunked_req.cached_len + pending.output_len
+        adder = PrefillAdder(prefill_budget, reserved, self.cache_manager, self.table_manager)
+
+        reqs: List[Req] = []
+        for pending in self.pending_list:
+            if pending.chunked_req is None and pending.input_len <= adder.token_budget:
+                if req := adder.try_add_one(pending):
+                    reqs.append(req)
+        if not reqs:
+            return None
+        scheduled = {req.uid for req in reqs}
+        self.pending_list = [
+            pending for pending in self.pending_list if pending.uid not in scheduled
+        ]
+        return Batch(reqs=reqs, phase="prefill")
+
     def schedule_next_batch(self, prefill_budget: int) -> Batch | None:
         if len(self.pending_list) == 0:
             return None

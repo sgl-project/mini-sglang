@@ -1,0 +1,13 @@
+variant,function,calls,self_ms,cumulative_ms
+decode-before,_make_positions,130,11.543,28.722
+decode-before,_make_input_tuple,130,9.594,17.606
+decode-before,_write_page_table,130,21.514,43.345
+decode-before,_prepare_batch,130,3.934,148.376
+decode-before,prepare_metadata,130,23.727,32.225
+decode-before,append_host,8192,5.893,20.292
+decode-after,_write_page_table,130,3.102,9.825
+decode-after,_make_input_tuple,130,0.546,3.581
+decode-after,_prepare_batch,130,3.903,74.697
+decode-after,_make_positions,130,0.588,2.634
+decode-after,prepare_metadata,130,23.886,32.903
+decode-after,append_host,8192,5.835,20.521

@@ -154,6 +154,12 @@ def parse_args(args: List[str], run_shell: bool = False) -> Tuple[ServerArgs, bo
     )
 
     parser.add_argument(
+        "--cuda-graph-greedy-sampling",
+        action="store_true",
+        help="Capture a decode graph for greedy sampling that returns token IDs directly.",
+    )
+
+    parser.add_argument(
         "--num-tokenizer",
         "--tokenizer-count",
         type=int,
@@ -168,6 +174,15 @@ def parse_args(args: List[str], run_shell: bool = False) -> Tuple[ServerArgs, bo
         dest="max_extend_tokens",
         default=ServerArgs.max_extend_tokens,
         help="Chunk Prefill maximum chunk size in tokens.",
+    )
+
+    parser.add_argument(
+        "--max-prefill-length-during-decode",
+        type=int,
+        default=ServerArgs.max_prefill_length_during_decode,
+        help="Limit prefill tokens while decode is active, interleave a decode step after each "
+        "prefill batch, and alternate short-prompt admission with FIFO prefill. "
+        "Omit to use prefill-first scheduling.",
     )
 
     parser.add_argument(

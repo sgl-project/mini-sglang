@@ -96,6 +96,8 @@ class ParallelLMHead(VocabParallelEmbedding):
 
         module = self.tied_embedding or self
         logits = F.linear(x, module.weight, self.bias)
+        if batch.greedy_sampling:
+            return self._sample_greedy(logits)
         if self.tp_size == 1:
             return logits
         input_shape = logits.shape
@@ -108,3 +110,25 @@ class ParallelLMHead(VocabParallelEmbedding):
         output_tensor = output_tensor.permute(1, 0, 2).contiguous()
         output_tensor = output_tensor.reshape(input_shape[:1] + (self.tp_size * input_shape[1],))
         return output_tensor[:, : self.num_embeddings]
+
+    def _sample_greedy(self, logits: torch.Tensor) -> torch.Tensor:
+        if self.tp_size == 1:
+            return logits.argmax(dim=-1)
+
+        start, length = self.vocab_range
+        batch_size = logits.size(0)
+        if length > 0:
+            scores, tokens = logits[:, :length].max(dim=-1)
+            scores = scores.float()
+            tokens = tokens.to(torch.int32) + start
+        else:
+            scores = logits.new_full((batch_size,), -float("inf"), dtype=torch.float32)
+            tokens = logits.new_zeros((batch_size,), dtype=torch.int32)
+
+        # Pack one score and one global token ID per row for a single all-gather.
+        candidates = torch.stack((scores.view(torch.int32), tokens), dim=-1)
+        all_candidates = self._comm.all_gather(candidates).view(self.tp_size, batch_size, 2)
+        all_scores = all_candidates[..., 0].contiguous().view(torch.float32)
+        # Shards are in vocabulary order, so argmax also preserves first-index tie breaking.
+        best_rank = all_scores.argmax(dim=0, keepdim=True)
+        return all_candidates[..., 1].gather(0, best_rank).squeeze(0)

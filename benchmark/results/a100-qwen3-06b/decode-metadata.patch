@@ -1,0 +1,69 @@
+diff --git a/python/minisgl/scheduler/cache.py b/python/minisgl/scheduler/cache.py
+index abe42ba..4285d55 100644
+--- a/python/minisgl/scheduler/cache.py
++++ b/python/minisgl/scheduler/cache.py
+@@ -131,16 +131,26 @@ def _write_page_table(
+     page_size: int,
+ ) -> None:
+     needed_tokens = len(allocated)
+-    table_idx_host = torch.empty(needed_tokens, dtype=torch.int64, pin_memory=True)
+-    positions_host = torch.empty(needed_tokens, dtype=torch.int64, pin_memory=True)
+-    offset = 0
+-    for table_idx, first_page, last_page in allocation_info:
+-        first_pos, last_pos = first_page * page_size, last_page * page_size
+-        length = last_pos - first_pos
+-        table_idx_host[offset : offset + length].fill_(table_idx)
+-        torch.arange(first_pos, last_pos, out=positions_host[offset : offset + length])
+-        offset += length
+-    assert offset == needed_tokens, "Mismatch in allocated tokens and filled tokens."
++    if page_size == 1 and needed_tokens == len(allocation_info):
++        table_idx_host = torch.tensor(
++            [index for index, _, _ in allocation_info], dtype=torch.int64, pin_memory=True
++        )
++        positions_host = torch.tensor(
++            [first_page for _, first_page, _ in allocation_info],
++            dtype=torch.int64,
++            pin_memory=True,
++        )
++    else:
++        table_idx_host = torch.empty(needed_tokens, dtype=torch.int64, pin_memory=True)
++        positions_host = torch.empty(needed_tokens, dtype=torch.int64, pin_memory=True)
++        offset = 0
++        for table_idx, first_page, last_page in allocation_info:
++            first_pos, last_pos = first_page * page_size, last_page * page_size
++            length = last_pos - first_pos
++            table_idx_host[offset : offset + length].fill_(table_idx)
++            torch.arange(first_pos, last_pos, out=positions_host[offset : offset + length])
++            offset += length
++        assert offset == needed_tokens, "Mismatch in allocated tokens and filled tokens."
+     table_idxs = table_idx_host.to(page_table.device, non_blocking=True)
+     offsets = positions_host.to(page_table.device, non_blocking=True)
+     page_table[table_idxs, offsets] = allocated
+diff --git a/python/minisgl/scheduler/scheduler.py b/python/minisgl/scheduler/scheduler.py
+index d0c08d8..f3b4cb0 100644
+--- a/python/minisgl/scheduler/scheduler.py
++++ b/python/minisgl/scheduler/scheduler.py
+@@ -234,6 +234,11 @@ class Scheduler(SchedulerIOMixin):
+
+
+ def _make_positions(batch: Batch, device: torch.device) -> torch.Tensor:
++    if batch.is_decode:
++        positions = [req.cached_len for req in batch.padded_reqs]
++        indices_host = torch.tensor(positions, dtype=torch.int32, pin_memory=True)
++        return indices_host.to(device, non_blocking=True)
++
+     needed_size = sum(r.extend_len for r in batch.padded_reqs)
+     indices_host = torch.empty(needed_size, dtype=torch.int32, pin_memory=True)
+     offset = 0
+@@ -250,6 +255,11 @@ def _make_positions(batch: Batch, device: torch.device) -> torch.Tensor:
+
+
+ def _make_input_tuple(batch: Batch, device: torch.device) -> Indice2D:
++    if batch.is_decode:
++        table_indices = [req.table_idx for req in batch.padded_reqs]
++        mapping_host = torch.tensor(table_indices, dtype=torch.int64, pin_memory=True)
++        return mapping_host.to(device, non_blocking=True), batch.positions.to(torch.int64)
++
+     mapping_host = torch.empty(len(batch.positions), dtype=torch.int64, pin_memory=True)
+     offset = 0
+     for req in batch.padded_reqs:
