@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import cached_property
 from typing import TYPE_CHECKING, List
 
@@ -22,6 +22,7 @@ class EngineConfig:
     moe_backend: str = "auto"
     cuda_graph_bs: List[int] | None = None
     cuda_graph_max_bs: int | None = None
+    cuda_graph_greedy_sampling: bool = field(default=False, kw_only=True)
     page_size: int = 1
     memory_ratio: float = 0.9
     distributed_timeout: float = 60.0

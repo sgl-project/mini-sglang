@@ -107,6 +107,7 @@ class Engine:
             max_seq_len=aligned_max_seq_len,
             vocab_size=config.model_config.vocab_size,
             dummy_req=self.dummy_req,
+            capture_greedy_sampling=config.cuda_graph_greedy_sampling,
         )
 
     def _init_communication(self, config: EngineConfig) -> torch.distributed.ProcessGroup:
@@ -190,16 +191,26 @@ class Engine:
 
     def forward_batch(self, batch: Batch, args: BatchSamplingArgs) -> ForwardOutput:
         assert torch.cuda.current_stream() == self.stream
+        use_graph = self.graph_runner.can_use_cuda_graph(batch)
+        greedy_graph = (
+            use_graph and self.graph_runner.capture_greedy_sampling and args.temperatures is None
+        )
         with self.ctx.forward_batch(batch):
-            if self.graph_runner.can_use_cuda_graph(batch):
-                logits = self.graph_runner.replay(batch)
-            else:
-                logits = self.model.forward()
+            output = (
+                self.graph_runner.replay(batch, greedy=greedy_graph)
+                if use_graph
+                else self.model.forward()
+            )
 
         for req in batch.reqs:
             req.complete_one()
 
-        next_tokens_gpu = self.sampler.sample(logits[: batch.size], args).to(torch.int32)
+        # A subsequent greedy replay overwrites its static output buffer.
+        next_tokens_gpu = (
+            output.clone()
+            if greedy_graph
+            else self.sampler.sample(output[: batch.size], args).to(torch.int32)
+        )
         next_tokens_cpu = next_tokens_gpu.to("cpu", non_blocking=True)
         copy_done_event = torch.cuda.Event()
         copy_done_event.record(self.stream)

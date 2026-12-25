@@ -70,6 +70,12 @@ class Scheduler(SchedulerIOMixin):
         self.eos_token_id = self.tokenizer.eos_token_id
         self.token_pool = self.table_manager.token_pool
         self.prefill_budget = config.max_extend_tokens
+        decode_budget = config.max_prefill_length_during_decode
+        self.prefill_budget_during_decode = (
+            min(self.prefill_budget, decode_budget) if decode_budget is not None else None
+        )
+        self._last_batch_was_prefill = False
+        self._prefer_short_prefill = True
         # self.config = config
 
         # Initialize the I/O mixin
@@ -217,11 +223,30 @@ class Scheduler(SchedulerIOMixin):
         )
 
     def _schedule_next_batch(self) -> ForwardInput | None:
-        # TODO: support other policies: e.g. DECODE first
-        batch = (
-            self.prefill_manager.schedule_next_batch(self.prefill_budget)
-            or self.decode_manager.schedule_next_batch()
-        )
+        prefill_budget = self.prefill_budget
+        batch = None
+        decode_budget = self.prefill_budget_during_decode
+        if decode_budget is not None and self.decode_manager.runnable:
+            prefill_budget = decode_budget
+            if self._last_batch_was_prefill:
+                batch = self.decode_manager.schedule_next_batch()
+            else:
+                if self._prefer_short_prefill and self.prefill_manager.runnable:
+                    batch = self.prefill_manager.schedule_short_batch(prefill_budget)
+                if batch is None:
+                    batch = self.prefill_manager.schedule_next_batch(prefill_budget)
+                if batch is not None:
+                    self._prefer_short_prefill = not self._prefer_short_prefill
+                else:
+                    batch = self.decode_manager.schedule_next_batch()
+        else:
+            batch = (
+                self.prefill_manager.schedule_next_batch(prefill_budget)
+                or self.decode_manager.schedule_next_batch()
+            )
+            self._prefer_short_prefill = True
+
+        self._last_batch_was_prefill = batch is not None and batch.is_prefill
         return self._prepare_batch(batch) if batch else None
 
     def _forward(self, forward_input: ForwardInput) -> ForwardOutput:
